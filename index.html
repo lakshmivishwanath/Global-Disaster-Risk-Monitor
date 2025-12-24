@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Global Disaster Risk Monitor</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+<link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css"/>
+
+<style>
+body {
+    margin: 0;
+    height: 100vh;
+    font-family: 'Poppins', sans-serif;
+    background: #0f172a;
+    color: white;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+}
+
+.app {
+    width: 95vw;
+    height: 95vh;
+    display: grid;
+    grid-template-columns: 2.5fr 1fr;
+    gap: 15px;
+}
+
+#map {
+    border-radius: 14px;
+    box-shadow: 0 8px 20px rgba(0,0,0,0.3);
+}
+
+.panel {
+    background: #1e293b;
+    border-radius: 14px;
+    padding: 20px;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-start;
+    gap: 10px;
+    box-shadow: 0 8px 20px rgba(0,0,0,0.3);
+}
+
+h2 {
+    margin: 0 0 10px 0;
+    text-align: center;
+    color: #f1f5f9;
+}
+
+.label {
+    font-size: 13px;
+    color: #94a3b8;
+}
+
+.value {
+    margin-bottom: 10px;
+    font-size: 15px;
+}
+
+.risk-bar {
+    height: 16px;
+    background: #334155;
+    border-radius: 10px;
+    overflow: hidden;
+}
+
+.risk-fill {
+    height: 100%;
+    width: 0%;
+    transition: 0.4s;
+    border-radius: 10px;
+}
+
+.alert {
+    color: #f87171;
+    margin-top: 10px;
+    font-weight: bold;
+}
+
+.map-controls {
+    position: absolute;
+    top: 10px;
+    left: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    z-index: 1000;
+}
+
+.map-controls button {
+    background: #2563eb;
+    color: white;
+    border: none;
+    padding: 8px 10px;
+    font-weight: bold;
+    border-radius: 6px;
+    cursor: pointer;
+    box-shadow: 0 3px 6px rgba(0,0,0,0.3);
+}
+
+.map-controls button:hover {
+    background: #1e40af;
+}
+</style>
+</head>
+
+<body>
+
+<div class="app">
+    <!-- MAP -->
+    <div id="map"></div>
+
+    <!-- INFO PANEL -->
+    <div class="panel">
+        <h2>🌍 Disaster Risk Analysis</h2>
+
+        <div class="label">Selected Place</div>
+        <div class="value" id="place">Click on map</div>
+
+        <div class="label">Latitude</div>
+        <div class="value" id="lat">--</div>
+
+        <div class="label">Longitude</div>
+        <div class="value" id="lon">--</div>
+
+        <div class="label">Disaster Type</div>
+        <div class="value" id="dis">--</div>
+
+        <div class="label">Risk Score</div>
+        <div class="risk-bar">
+            <div class="risk-fill" id="riskFill"></div>
+        </div>
+        <div class="value" id="riskText">--</div>
+
+        <div class="label">Precaution</div>
+        <div class="value" id="precaution">--</div>
+
+        <div class="alert" id="alert"></div>
+    </div>
+</div>
+
+<!-- ALARM -->
+<audio id="alarm" src="/static/neba55-air-raid-alert-356216.mp3"></audio>
+
+<script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+
+<script>
+const map = L.map("map", {
+    center: [20, 0],
+    zoom: 2,
+    minZoom: 2,
+    maxZoom: 6,
+    worldCopyJump: false
+});
+
+// OpenStreetMap tiles
+L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    noWrap: true
+}).addTo(map);
+
+let marker, dangerCircle;
+const alarm = document.getElementById("alarm");
+
+// MAP CLICK - select location and get prediction
+map.on("click", async (e) => {
+    const lat = e.latlng.lat;
+    const lon = e.latlng.lng;
+
+    document.getElementById("lat").innerText = lat.toFixed(5);
+    document.getElementById("lon").innerText = lon.toFixed(5);
+
+    // Remove previous marker/circle
+    if (marker) map.removeLayer(marker);
+    if (dangerCircle) map.removeLayer(dangerCircle);
+
+    // Reverse geocoding
+    let placeName = "Unknown location";
+    try {
+        const res = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lon}`);
+        const data = await res.json();
+        placeName = data.display_name || "Unknown location";
+    } catch {}
+
+    document.getElementById("place").innerText = placeName;
+
+    // Marker
+    marker = L.marker([lat, lon]).addTo(map).bindPopup(`<b>${placeName}</b>`).openPopup();
+
+    // Predict from backend
+    const resPredict = await fetch("/predict", {
+        method: "POST",
+        headers: {"Content-Type":"application/json"},
+        body: JSON.stringify({ latitude: lat, longitude: lon })
+    });
+    const data = await resPredict.json();
+
+    document.getElementById("dis").innerText = data.disaster;
+    document.getElementById("precaution").innerText = data.precaution;
+
+    const risk = data.risk;
+    const riskFill = document.getElementById("riskFill");
+    const riskText = document.getElementById("riskText");
+
+    riskFill.style.width = (risk * 100) + "%";
+    riskText.innerText = (risk * 100).toFixed(1) + "%";
+
+    if (risk > 0.7) riskFill.style.background = "#dc2626";
+    else if (risk > 0.4) riskFill.style.background = "#facc15";
+    else riskFill.style.background = "#22c55e";
+
+    // Danger circle exactly at selected point
+    dangerCircle = L.circle([lat, lon], {
+        radius: data.radius * 1000,
+        color: "red",
+        fillOpacity: 0.3
+    }).addTo(map);
+
+    // Play alarm only if risk > 0.7
+    if (risk > 0.7) alarm.play();
+});
+
+// ZOOM + PAN CONTROLS
+const controls = L.control({position: 'topright'});
+controls.onAdd = function(map) {
+    const div = L.DomUtil.create('div', 'map-controls');
+    div.innerHTML = `
+        <button onclick="map.zoomIn()">+</button>
+        <button onclick="map.zoomOut()">-</button>
+        <button onclick="map.panBy([0,-100])">&#8593;</button>
+        <button onclick="map.panBy([0,100])">&#8595;</button>
+        <button onclick="map.panBy([-100,0])">&#8592;</button>
+        <button onclick="map.panBy([100,0])">&#8594;</button>
+    `;
+    return div;
+};
+controls.addTo(map);
+</script>
+
+</body>
+</html>
